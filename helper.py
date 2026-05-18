@@ -275,12 +275,47 @@ def mirror_buffer(eeg, buffer_length, axis=-1):
     '''
     
     sr = float(eeg.samplerate)
+    n_samples = eeg.shape[-1]
     tmpt_length = int(buffer_length * (1/1000) * sr)
-    coords=eeg.coords
-    coords['time'] = coords['time'][..., tmpt_length::-1]
-    buffer = TimeSeries(data=eeg[..., tmpt_length::-1], dims=eeg.dims, coords=coords)
-    buffered_eeg = xr.concat([buffer, eeg, buffer], dim='time')
-    
+    if tmpt_length <= 0:
+        raise ValueError(
+            f'mirror_buffer: buffer_length={buffer_length}ms at sr={sr}Hz gives '
+            f'tmpt_length={tmpt_length} (<= 0); cannot apply a nonpositive buffer.'
+        )
+    if tmpt_length > n_samples:
+        raise ValueError(
+            f'mirror_buffer: buffer_length={buffer_length}ms at sr={sr}Hz needs '
+            f'tmpt_length={tmpt_length} samples, but eeg has only {n_samples} '
+            f'samples along the time axis. Cannot mirror more samples than the '
+            f'signal contains.'
+        )
+
+    left_data  = np.asarray(eeg[..., :tmpt_length].data)[..., ::-1]
+    right_data = np.asarray(eeg[..., -tmpt_length:].data)[..., ::-1]
+
+    # Pseudo-time coords: extend the input's time axis on both sides with the
+    # same sample spacing so the buffered series has a monotonic, constant-step
+    # time coord (what a standard non-mirrored buffer would carry). The mirror
+    # is in the *data* values, not the time values — operations that rely on
+    # time (resample, time-range select, etc.) see a regular sampling grid.
+    # Computed as a single scalar shift of the input's existing time values
+    # (preserves their FP representation; one multiply instead of per-element
+    # arange*dt accumulation).
+    time = np.asarray(eeg.time.data)
+    dt = float(time[1] - time[0]) if len(time) >= 2 else 1000.0 / sr
+    total_offset = tmpt_length * dt
+    left_time  = time[:tmpt_length]  - total_offset
+    right_time = time[-tmpt_length:] + total_offset
+
+    coords_left  = {k: eeg.coords[k] for k in eeg.coords if k != 'time'}
+    coords_right = dict(coords_left)
+    coords_left['time']  = left_time
+    coords_right['time'] = right_time
+
+    left  = TimeSeries(data=left_data,  dims=eeg.dims, coords=coords_left)
+    right = TimeSeries(data=right_data, dims=eeg.dims, coords=coords_right)
+
+    buffered_eeg = xr.concat([left, eeg, right], dim='time')
     return buffered_eeg
 
 def get_pairs(dfrow):
